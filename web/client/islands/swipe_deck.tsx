@@ -110,6 +110,8 @@ export const SwipeDeck = clientEntry(
     let card: HTMLElement | null = null;
     let drag: { id: number; x0: number; y0: number; moved: boolean } | null =
       null;
+    /** Set when a drag ends, so the click that may follow it doesn't open the card's link. */
+    let suppressClick = false;
 
     /** The cards, once fetched; `null` while they are on their way. */
     let loaded: DeckTask[] | null = null;
@@ -228,20 +230,27 @@ export const SwipeDeck = clientEntry(
 
     const onPointerDown = (event: PointerEvent) => {
       if (busy || event.button !== 0) return;
+      // The pointer is not captured yet: while the card holds the capture, the `click` that follows
+      // `pointerup` goes to the card instead of the link under the finger, so a tap never opened
+      // the link. The capture is taken in `onPointerMove`, once the pointer has moved like a drag.
       drag = {
         id: event.pointerId,
         x0: event.clientX,
         y0: event.clientY,
         moved: false,
       };
-      (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
+      suppressClick = false;
     };
 
     const onPointerMove = (event: PointerEvent) => {
       if (!drag || drag.id !== event.pointerId) return;
       const x = event.clientX - drag.x0;
       const y = event.clientY - drag.y0;
-      if (Math.abs(x) > 5 || Math.abs(y) > 5) drag.moved = true;
+      if (!drag.moved && (Math.abs(x) > 5 || Math.abs(y) > 5)) {
+        drag.moved = true;
+        // A drag now: keep getting this pointer's moves even once it leaves the card.
+        (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
+      }
       setPose(x, y);
     };
 
@@ -251,13 +260,9 @@ export const SwipeDeck = clientEntry(
       const y = event.clientY - drag.y0;
       const moved = drag.moved;
       drag = null;
-      // A tap on the card is a click on its link; a drag is not.
-      if (moved) {
-        card?.addEventListener("click", (e) => e.preventDefault(), {
-          once: true,
-          capture: true,
-        });
-      }
+      // A tap on the card is a click on its link; a drag is not. The flag is cleared on the next
+      // pointerdown, so a drag that ends with no click (as a touch drag does) can't eat the next tap.
+      suppressClick = moved;
       if (x > THRESHOLD) void flyOut("right");
       else if (x < -THRESHOLD) void flyOut("left");
       else if (y < -THRESHOLD) void flyOut("up");
@@ -378,6 +383,11 @@ export const SwipeDeck = clientEntry(
                   drag = null;
                   snapBack();
                 });
+                node.addEventListener("click", (event) => {
+                  if (!suppressClick) return;
+                  suppressClick = false;
+                  event.preventDefault();
+                }, { capture: true, signal });
               }),
             ]}
           >
